@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C++ Решатель</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--text:#14171f;--muted:#667085;--line:#e4e7ec;--accent:#4f46e5;--err:#b42318}
+@media (prefers-color-scheme:dark){:root{--bg:#0d0f14;--card:#161920;--text:#e8eaf0;--muted:#98a1b3;--line:#282d38;--accent:#6d66f0;--err:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,sans-serif}
+main{max-width:820px;margin:0 auto;padding:24px 16px 60px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px}
+h1{font-size:22px;margin:0}
+h2{font-size:15px;margin:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-top:16px}
+textarea,input,select{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+textarea{min-height:240px;resize:vertical}
+label{display:block;font-size:13px;color:var(--muted);margin-bottom:10px}
+button{font:inherit;cursor:pointer;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--text);padding:8px 14px}
+button.primary{width:100%;margin-top:12px;background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600;padding:12px}
+button:disabled{opacity:.6;cursor:wait}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.row{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px}
+pre{margin:0;overflow:auto;background:#11131a;color:#e6e6ef;border-radius:10px;padding:14px;font:14px/1.55 ui-monospace,Consolas,monospace;tab-size:4}
+.k{color:#c792ea}.s{color:#a5d6a7}.c{color:#7c859e;font-style:italic}.n{color:#f78c6c}.p{color:#82aaff}
+#explain{white-space:pre-wrap;overflow-wrap:anywhere}
+#status{margin-top:10px;color:var(--muted);min-height:1.6em}
+#status.err{color:var(--err)}
+.hint{font-size:13px;color:var(--muted);margin:8px 0 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>C++ Решатель</h1>
+  <button id="toggle" aria-expanded="false">⚙ Настройки</button>
+</header>
+
+<section class="card" id="settings" hidden>
+  <label>Сервис
+    <select id="provider">
+      <option value="groq">Groq (есть бесплатный тариф)</option>
+      <option value="openrouter">OpenRouter (бесплатные модели)</option>
+      <option value="gemini">Google Gemini (есть бесплатный тариф)</option>
+      <option value="custom">Другой (совместимый с OpenAI)</option>
+    </select>
+  </label>
+  <label>API-ключ <input id="key" type="password" autocomplete="off"></label>
+  <label>Модель <input id="model"></label>
+  <label>Адрес API <input id="url"></label>
+  <button id="save">Сохранить</button>
+  <button id="forget">Удалить ключ</button>
+  <p class="hint">Получить ключ: <a id="keylink" target="_blank" rel="noopener"></a><br>
+  Ключ хранится только в этом браузере и отправляется только на указанный адрес API. Не сохраняйте его на чужом компьютере.</p>
+</section>
+
+<section class="card">
+  <label for="task">Условие задачи</label>
+  <textarea id="task" placeholder="Вставьте условие, формат ввода и вывода, ограничения и примеры"></textarea>
+  <button class="primary" id="solve">Решить задачу</button>
+  <div id="status" role="status"></div>
+</section>
+
+<section id="result" hidden>
+  <div class="card">
+    <div class="row"><h2>Решение на C++</h2><button id="copy">Скопировать код</button></div>
+    <pre><code id="code"></code></pre>
+  </div>
+  <div class="card">
+    <h2>Объяснение</h2>
+    <div id="explain"></div>
+    <p class="hint">Нейросеть может ошибаться: проверьте код на примерах и крайних случаях.</p>
+  </div>
+</section>
+</main>
+
+<script>
+const PRESETS={
+  groq:{url:'https://api.groq.com/openai/v1',model:'openai/gpt-oss-120b',link:'https://console.groq.com/keys'},
+  openrouter:{url:'https://openrouter.ai/api/v1',model:'openrouter/free',link:'https://openrouter.ai/keys'},
+  gemini:{url:'https://generativelanguage.googleapis.com/v1beta/openai',model:'gemini-3.8-flash',link:'https://aistudio.google.com/apikey'},
+  custom:{url:'',model:'',link:''}
+};
+const SYSTEM='Ты опытный программист на C++. Реши задачу на C++17 с учётом ограничений. Ответ строго такой: сначала один блок ```cpp с полной компилируемой программой, затем краткое понятное объяснение на русском: идея, сложность по времени и памяти. Объяснение пиши простым текстом без Markdown. Если данных в условии не хватает, укажи своё предположение в объяснении.';
+const $=id=>document.getElementById(id);
+const store={
+  get(){try{return JSON.parse(localStorage.getItem('cppSolver'))||{}}catch{return {}}},
+  set(v){try{localStorage.setItem('cppSolver',JSON.stringify(v));return true}catch{return false}}
+};
+let data=store.get(), rawCode='';
+data.all=data.all||{};
+data.provider=PRESETS[data.provider]?data.provider:'groq';
+
+function status(text,err){$('status').textContent=text;$('status').className=err?'err':''}
+function load(){
+  const p=$('provider').value, c={...PRESETS[p],...data.all[p]};
+  $('key').value=c.key||'';$('model').value=c.model;$('url').value=c.url;
+  const a=$('keylink'), link=PRESETS[p].link;
+  a.textContent=link?link.replace('https://',''):'на сайте вашего сервиса';
+  if(link)a.href=link;else a.removeAttribute('href');
+}
+function save(){
+  const p=$('provider').value;
+  data.provider=p;
+  data.all[p]={key:$('key').value.trim(),model:$('model').value.trim(),url:$('url').value.trim().replace(/\/+$/,'')};
+  return store.set(data);
+}
+function openSettings(open){$('settings').hidden=!open;$('toggle').setAttribute('aria-expanded',open)}
+
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+function highlight(src){
+  const re=/(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(^[ \t]*#[ \t]*\w+(?:[ \t]*<[^>\n]*>)?)|\b(alignas|auto|bool|break|case|catch|char|class|const|constexpr|continue|default|delete|do|double|else|enum|explicit|false|float|for|friend|if|inline|int|long|namespace|new|noexcept|nullptr|operator|private|protected|public|return|short|signed|sizeof|static|static_cast|struct|switch|template|this|throw|true|try|typedef|typename|unsigned|using|virtual|void|while)\b|\b(\d(?:[\w.]|'(?=\w))*)/gm;
+  const cls=['c','s','p','k','n'];
+  let out='',last=0,m;
+  while((m=re.exec(src))){
+    const i=m.slice(1).findIndex(x=>x!==undefined);
+    out+=esc(src.slice(last,m.index))+'<span class="'+cls[i]+'">'+esc(m[0])+'</span>';
+    last=re.lastIndex;
+  }
+  return out+esc(src.slice(last));
+}
+function parse(answer){
+  const m=answer.match(/```(?:cpp|c\+\+|cc)?[ \t]*\r?\n([\s\S]*?)```/i);
+  if(!m)return {code:'',text:answer.trim()};
+  return {code:m[1].trimEnd(),text:(answer.slice(0,m.index)+answer.slice(m.index+m[0].length)).trim()};
+}
+
+async function solve(){
+  const task=$('task').value.trim();
+  if(!task)return status('Сначала введите условие задачи.',true);
+  save();
+  const c=data.all[data.provider];
+  if(!c.key||!c.url||!c.model){openSettings(true);return status('Заполните API-ключ, модель и адрес в настройках.',true)}
+  $('solve').disabled=true;$('result').hidden=true;status('Решаю… это может занять до минуты.');
+  const ctrl=new AbortController(), timer=setTimeout(()=>ctrl.abort(),120000);
+  try{
+    const r=await fetch(c.url+'/chat/completions',{
+      method:'POST',signal:ctrl.signal,
+      headers:{'Content-Type':'application/json',Authorization:'Bearer '+c.key},
+      body:JSON.stringify({model:c.model,messages:[{role:'system',content:SYSTEM},{role:'user',content:task}]})
+    });
+    const body=await r.json().catch(()=>null);
+    if(!r.ok){
+      const known={401:'Неверный API-ключ.',403:'Доступ запрещён (ключ или регион).',404:'Модель или адрес не найдены.',413:'Условие слишком длинное для этого тарифа.',429:'Превышен лимит запросов. Подождите немного.'};
+      const detail=(Array.isArray(body)?body[0]:body)?.error?.message||'';
+      throw new Error((known[r.status]||'Ошибка сервиса '+r.status+'.')+(detail?' '+detail:''));
+    }
+    const choice=body?.choices?.[0], answer=choice?.message?.content;
+    if(!answer)throw new Error('Сервис вернул пустой ответ. Попробуйте ещё раз или смените модель.');
+    const res=parse(answer);
+    rawCode=res.code;
+    $('code').innerHTML=highlight(res.code||'// Код не найден, смотрите ответ ниже');
+    $('explain').textContent=res.text;
+    $('copy').disabled=!res.code;
+    $('result').hidden=false;
+    status(choice.finish_reason==='length'?'Ответ обрезан по длине, код может быть неполным.':'Готово.',choice.finish_reason==='length');
+  }catch(e){
+    status(e.name==='AbortError'?'Сервис не ответил за 2 минуты.':e instanceof TypeError?'Нет связи с API. Проверьте интернет, адрес и доступность сервиса в вашем регионе.':e.message,true);
+  }finally{clearTimeout(timer);$('solve').disabled=false}
+}
+
+async function copy(){
+  let ok=false;
+  try{await navigator.clipboard.writeText(rawCode);ok=true}catch{
+    const t=document.createElement('textarea');t.value=rawCode;document.body.appendChild(t);t.select();
+    try{ok=document.execCommand('copy')}catch{}
+    t.remove();
+  }
+  $('copy').textContent=ok?'Скопировано ✓':'Не удалось скопировать';
+  setTimeout(()=>$('copy').textContent='Скопировать код',1800);
+}
+
+$('provider').value=data.provider;load();
+$('provider').onchange=()=>{data.provider=$('provider').value;load()};
+$('toggle').onclick=()=>openSettings($('settings').hidden);
+$('save').onclick=()=>{const ok=save();openSettings(false);status(ok?'Настройки сохранены.':'Браузер не дал сохранить: настройки действуют до закрытия страницы.')};
+$('forget').onclick=()=>{$('key').value='';save();status('Ключ удалён.')};
+$('solve').onclick=solve;
+$('copy').onclick=copy;
+if(!data.all[data.provider]?.key)openSettings(true);
+</script>
+</body>
+</html>
